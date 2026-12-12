@@ -20,3 +20,7 @@ Payload/
 
 # 日志
 *.log
+
+# 临时抓的 CI 输出
+jobs.txt
+*.json
