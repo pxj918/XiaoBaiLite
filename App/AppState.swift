@@ -281,10 +281,101 @@ final class AppState: ObservableObject {
 
     // MARK: - 待打文件
 
+    /// 外部来的文件统一搬进 `Documents/Import`。
+    ///
+    /// 选文件 / 相册 / 别的 App 分享进来的 URL 都是临时副本或者带安全作用域的，
+    /// 等到用户点「开始打印」（可能是几分钟后）再去读，经常已经失效了。
+    /// 先拷一份自己的，后面 prepareDocument、历史里的「重打」都只认这个路径。
+    private var importDirectory: URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Import", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    @discardableResult
+    func adoptFile(at url: URL) -> URL? {
+        let fm = FileManager.default
+        let dir = importDirectory
+        if url.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL {
+            return url
+        }
+
+        let name = url.lastPathComponent.isEmpty ? "未命名" : url.lastPathComponent
+        var dest = dir.appendingPathComponent(name)
+        let stem = dest.deletingPathExtension().lastPathComponent
+        let ext = dest.pathExtension
+        var counter = 1
+        while fm.fileExists(atPath: dest.path) && counter < 1000 {
+            let candidate = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
+            dest = dir.appendingPathComponent(candidate)
+            counter += 1
+        }
+
+        do {
+            try fm.copyItem(at: url, to: dest)
+            return dest
+        } catch {
+            appendLog(.warn, "拷贝 \(name) 失败：\(error.localizedDescription)")
+            return fm.fileExists(atPath: url.path) ? url : nil
+        }
+    }
+
     func addPendingFile(_ url: URL) {
-        guard !pendingFiles.contains(url) else { return }
-        pendingFiles.append(url)
-        appendLog(.info, "加入队列：\(url.lastPathComponent)")
+        guard let local = adoptFile(at: url) else {
+            appendLog(.error, "这个文件读不到：\(url.lastPathComponent)")
+            return
+        }
+        guard !pendingFiles.contains(local) else { return }
+        pendingFiles.append(local)
+        appendLog(.info, "加入队列：\(local.lastPathComponent)")
+    }
+
+    /// 批量导入（选文件回调直接丢进来）。
+    func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else {
+            appendLog(.warn, "没选中任何文件")
+            return
+        }
+        for url in urls {
+            addPendingFile(url)
+        }
+        appendLog(.info, "导入完成，队列里 \(pendingFiles.count) 个文件")
+    }
+
+    /// 相册选来的图写进 Import 当普通文件，后面复用同一条 prepareDocument 链路。
+    func addPendingImage(_ image: UIImage, name: String? = nil) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let fileName = name ?? "照片-\(stamp).jpg"
+        guard let data = image.jpegData(compressionQuality: 0.92) else {
+            appendLog(.error, "图片编码失败，换一张试试")
+            return
+        }
+        let dest = importDirectory.appendingPathComponent(fileName)
+        do {
+            try data.write(to: dest, options: .atomic)
+        } catch {
+            appendLog(.error, "存图片失败：\(error.localizedDescription)")
+            return
+        }
+        guard !pendingFiles.contains(dest) else { return }
+        pendingFiles.append(dest)
+        let size = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+        appendLog(.info, "加入队列：\(fileName)（\(size)）")
+    }
+
+    func addPendingImages(_ images: [UIImage]) {
+        guard !images.isEmpty else {
+            appendLog(.warn, "没选中图片")
+            return
+        }
+        for (index, image) in images.enumerated() {
+            let stamp = Int(Date().timeIntervalSince1970)
+            addPendingImage(image, name: "照片-\(stamp)-\(index).jpg")
+        }
     }
 
     func removePendingFile(_ url: URL) {

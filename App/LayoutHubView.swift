@@ -56,7 +56,7 @@ struct LayoutHubView: View {
 struct PhotoGridView: View {
     @EnvironmentObject private var app: AppState
     @State private var image: UIImage?
-    @State private var showImporter = false
+    @State private var pick: PickRequest?
     @State private var columns = 2
     @State private var rows = 3
     @State private var cutLines = true
@@ -86,23 +86,29 @@ struct PhotoGridView: View {
         Form {
             Section {
                 Button {
-                    showImporter = true
+                    pick = .photo
                 } label: {
                     HStack {
                         Image(systemName: "photo.on.rectangle")
-                        Text(image == nil ? "选择图片" : "重新选择")
+                        Text(image == nil ? "从相册选图片" : "重新选（相册）")
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
-                .fileImporter(
-                    isPresented: $showImporter,
-                    allowedContentTypes: [.image],
-                    allowsMultipleSelection: false
-                ) { result in
-                    loadImage(result)
+
+                Button {
+                    pick = .document
+                } label: {
+                    HStack {
+                        Image(systemName: "folder")
+                        Text("从「文件」里选")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
 
                 if let image {
@@ -156,16 +162,35 @@ struct PhotoGridView: View {
         }
         .navigationTitle("照片排版")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $pick) { kind in
+            switch kind {
+            case .photo:
+                PhotoPicker(selectionLimit: 1) { images in
+                    guard let first = images.first else {
+                        app.appendLog(.warn, "这张图没取到，换个格式再试")
+                        return
+                    }
+                    image = first
+                    app.appendLog(.info, "已选图 \(Int(first.size.width))×\(Int(first.size.height))")
+                }
+            case .document:
+                DocumentPicker(contentTypes: [.image], allowsMultiple: false) { urls in
+                    guard let url = urls.first else { return }
+                    loadImage(at: url)
+                }
+            }
+        }
     }
 
-    private func loadImage(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+    private func loadImage(at url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        image = UIImage(contentsOfFile: url.path)
-        if image == nil {
+        guard let picked = UIImage(contentsOfFile: url.path) else {
             app.appendLog(.error, "这张图读不出来：\(url.lastPathComponent)")
+            return
         }
+        image = picked
+        app.appendLog(.info, "已选图 \(Int(picked.size.width))×\(Int(picked.size.height))")
     }
 
     private func printSheet() async {
@@ -197,7 +222,7 @@ struct PhotoGridView: View {
 struct IDPhotoView: View {
     @EnvironmentObject private var app: AppState
     @State private var image: UIImage?
-    @State private var showImporter = false
+    @State private var pick: PickRequest?
     @State private var spec: IDPhotoSpec = .oneInch
     @State private var cutLines = true
     @State private var working = false
@@ -206,23 +231,29 @@ struct IDPhotoView: View {
         Form {
             Section {
                 Button {
-                    showImporter = true
+                    pick = .photo
                 } label: {
                     HStack {
                         Image(systemName: "person.crop.rectangle")
-                        Text(image == nil ? "选择人像照片" : "重新选择")
+                        Text(image == nil ? "从相册选人像" : "重新选（相册）")
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
-                .fileImporter(
-                    isPresented: $showImporter,
-                    allowedContentTypes: [.image],
-                    allowsMultipleSelection: false
-                ) { result in
-                    loadImage(result)
+
+                Button {
+                    pick = .document
+                } label: {
+                    HStack {
+                        Image(systemName: "folder")
+                        Text("从「文件」里选")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
 
                 if let image {
@@ -277,6 +308,24 @@ struct IDPhotoView: View {
         }
         .navigationTitle("证件照")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $pick) { kind in
+            switch kind {
+            case .photo:
+                PhotoPicker(selectionLimit: 1) { images in
+                    guard let first = images.first else {
+                        app.appendLog(.warn, "这张图没取到，换个格式再试")
+                        return
+                    }
+                    image = first
+                    app.appendLog(.info, "已选图 \(Int(first.size.width))×\(Int(first.size.height))")
+                }
+            case .document:
+                DocumentPicker(contentTypes: [.image], allowsMultiple: false) { urls in
+                    guard let url = urls.first else { return }
+                    loadImage(at: url)
+                }
+            }
+        }
     }
 
     private var capacityText: String {
@@ -284,14 +333,15 @@ struct IDPhotoView: View {
         return "\(capacity.columns) × \(capacity.rows) = \(capacity.columns * capacity.rows) 张"
     }
 
-    private func loadImage(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+    private func loadImage(at url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        image = UIImage(contentsOfFile: url.path)
-        if image == nil {
+        guard let picked = UIImage(contentsOfFile: url.path) else {
             app.appendLog(.error, "这张图读不出来：\(url.lastPathComponent)")
+            return
         }
+        image = picked
+        app.appendLog(.info, "已选图 \(Int(picked.size.width))×\(Int(picked.size.height))")
     }
 
     private func printSheet() async {

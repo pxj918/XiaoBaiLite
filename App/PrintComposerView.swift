@@ -5,7 +5,7 @@ import XiaoBaiLiteKit
 
 struct PrintComposerView: View {
     @EnvironmentObject private var app: AppState
-    @State private var showImporter = false
+    @State private var pick: PickRequest?
     @State private var pageRange = ""
 
     var body: some View {
@@ -20,12 +20,24 @@ struct PrintComposerView: View {
             }
             .navigationTitle("打印")
             .navigationBarTitleDisplayMode(.inline)
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [.pdf, .image, .plainText],
-                allowsMultipleSelection: true
-            ) { result in
-                handleImport(result)
+            .sheet(item: $pick) { kind in
+                switch kind {
+                case .document:
+                    DocumentPicker(
+                        contentTypes: [.pdf, .image, .plainText],
+                        allowsMultiple: true
+                    ) { urls in
+                        app.importFiles(urls)
+                    } onCancel: {
+                        app.appendLog(.info, "取消选文件")
+                    }
+                case .photo:
+                    PhotoPicker(selectionLimit: 9) { images in
+                        app.addPendingImages(images)
+                    } onCancel: {
+                        app.appendLog(.info, "取消选图")
+                    }
+                }
             }
         }
         .navigationViewStyle(.stack)
@@ -130,11 +142,24 @@ struct PrintComposerView: View {
     private var fileSection: some View {
         Section {
             Button {
-                showImporter = true
+                pick = .photo
+            } label: {
+                HStack {
+                    Image(systemName: "photo.on.rectangle.angled")
+                    Text("从相册选图片")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Button {
+                pick = .document
             } label: {
                 HStack {
                     Image(systemName: "doc.badge.plus")
-                    Text("添加文件")
+                    Text("添加文件（PDF / 图片 / 文本）")
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption)
@@ -303,15 +328,4 @@ struct PrintComposerView: View {
 
     // MARK: - 选文件
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard !urls.isEmpty else { return }
-            for url in urls {
-                app.addPendingFile(url)
-            }
-        case .failure(let error):
-            app.appendLog(.error, "选文件失败：\(error.localizedDescription)")
-        }
-    }
 }
