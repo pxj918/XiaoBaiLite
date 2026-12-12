@@ -77,6 +77,8 @@ public struct PrinterCapabilities: Hashable, Codable, Sendable {
     public var printQualitySupported: [String]
     public var copiesSupported: ClosedRange<Int>?
     public var acceptJobs: Bool
+    /// 墨盒 / 硒鼓余量。取不到就是空数组。
+    public var supplies: [PrinterSupply]
 
     public init(
         makeAndModel: String? = nil,
@@ -89,7 +91,8 @@ public struct PrinterCapabilities: Hashable, Codable, Sendable {
         colorModesSupported: [String] = [],
         printQualitySupported: [String] = [],
         copiesSupported: ClosedRange<Int>? = nil,
-        acceptJobs: Bool = true
+        acceptJobs: Bool = true,
+        supplies: [PrinterSupply] = []
     ) {
         self.makeAndModel = makeAndModel
         self.state = state
@@ -102,6 +105,7 @@ public struct PrinterCapabilities: Hashable, Codable, Sendable {
         self.printQualitySupported = printQualitySupported
         self.copiesSupported = copiesSupported
         self.acceptJobs = acceptJobs
+        self.supplies = supplies
     }
 
     public var stateText: String {
@@ -144,6 +148,8 @@ public struct PrinterCapabilities: Hashable, Codable, Sendable {
         } else {
             self.acceptJobs = true
         }
+
+        self.supplies = PrinterSupply.list(from: response)
     }
 }
 
@@ -151,17 +157,29 @@ public struct PrinterCapabilities: Hashable, Codable, Sendable {
 public struct PrintJobResult: Sendable {
     public let jobID: Int?
     public let jobURI: String?
+    public let jobName: String?
     public let jobState: Int?
-    public let raw: IPPResponse
+    public let raw: IPPResponse?
 
     public init(response: IPPResponse) {
         self.jobID = response.jobGroup?.value("job-id")?.values.first?.intValue
             ?? response.int("job-id")
         self.jobURI = response.jobGroup?.value("job-uri")?.values.first?.stringValue
             ?? response.string("job-uri")
+        self.jobName = response.jobGroup?.value("job-name")?.values.first?.stringValue
+            ?? response.string("job-name")
         self.jobState = response.jobGroup?.value("job-state")?.values.first?.intValue
             ?? response.int("job-state")
         self.raw = response
+    }
+
+    /// 从 Get-Jobs 返回的某一个 job-attributes 组构造。
+    public init(group: IPPGroup) {
+        self.jobID = group.value("job-id")?.values.first?.intValue
+        self.jobURI = group.value("job-uri")?.values.first?.stringValue
+        self.jobName = group.value("job-name")?.values.first?.stringValue
+        self.jobState = group.value("job-state")?.values.first?.intValue
+        self.raw = nil
     }
 
     public var jobStateText: String {

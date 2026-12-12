@@ -143,6 +143,60 @@ public actor IPPClient {
         return response
     }
 
+    // MARK: - 队列操作
+
+    /// Get-Jobs（0x000A）。`whichJobs` 取 `not-completed` 只拿还在队列里的。
+    public func getJobs(
+        on printer: Printer,
+        whichJobs: String = "not-completed",
+        limit: Int = 20
+    ) async throws -> [PrintJobResult] {
+
+        let operationAttributes: [IPPAttribute] = [
+            .charset("attributes-charset", "utf-8"),
+            .language("attributes-natural-language", "zh-cn"),
+            .uri("printer-uri", printer.ippURI),
+            .nameValue("requesting-user-name", "XiaoBaiLite"),
+            .keywords("which-jobs", [whichJobs]),
+            .integer("limit", Int32(max(1, limit))),
+            .keywords("requested-attributes", [
+                "job-id", "job-uri", "job-name", "job-state", "job-state-reasons",
+                "job-impressions-completed", "time-at-creation"
+            ])
+        ]
+
+        let request = IPPRequest(
+            operation: .getJobs,
+            requestID: takeRequestID(),
+            groups: [.operation(operationAttributes)]
+        )
+
+        let response = try await send(request, to: printer)
+        try Self.ensureSuccess(response)
+        return response.jobGroups.map { PrintJobResult(group: $0) }
+    }
+
+    /// Cancel-Job（0x0008）。只能取消还排在队列里的，已经开始出纸的取消不掉。
+    public func cancelJob(jobID: Int, on printer: Printer) async throws -> IPPResponse {
+        let operationAttributes: [IPPAttribute] = [
+            .charset("attributes-charset", "utf-8"),
+            .language("attributes-natural-language", "zh-cn"),
+            .uri("printer-uri", printer.ippURI),
+            .nameValue("requesting-user-name", "XiaoBaiLite"),
+            .integer("job-id", Int32(jobID))
+        ]
+
+        let request = IPPRequest(
+            operation: .cancelJob,
+            requestID: takeRequestID(),
+            groups: [.operation(operationAttributes)]
+        )
+
+        let response = try await send(request, to: printer)
+        try Self.ensureSuccess(response)
+        return response
+    }
+
     // MARK: - 传输
 
     private func send(_ request: IPPRequest, to printer: Printer) async throws -> IPPResponse {

@@ -13,6 +13,7 @@ public struct PrintError: Error, LocalizedError, CustomStringConvertible, Sendab
         case localFile = "读取文件失败"
         case precondition = "前置条件不满足"
         case raw = "RAW 9100 发送失败"
+        case scan = "扫描失败"
     }
 
     public let kind: Kind

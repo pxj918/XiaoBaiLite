@@ -26,6 +26,11 @@ public struct IPPResponse: Sendable {
     public let groups: [IPPGroup]
     /// `end-of-attributes` 之后的字节（正常响应为空）。
     public let trailingData: Data
+    /// 响应里所有 collection 属性，按属性名索引。
+    ///
+    /// 值是「成员列表」，每个成员是一组 name → value。`printer-supply`（墨量）
+    /// 就靠它解析；普通属性仍然走 `groups`，两条路互不影响。
+    public let collections: [String: [[String: IPPValue]]]
 
     // MARK: - 取属性
 
@@ -36,6 +41,11 @@ public struct IPPResponse: Sendable {
     public var printerGroup: IPPGroup? { group(IPPTag.printerAttributes) }
     public var jobGroup: IPPGroup? { group(IPPTag.jobAttributes) }
     public var operationGroup: IPPGroup? { group(IPPTag.operationAttributes) }
+
+    /// Get-Jobs 会返回多个 job-attributes 组，一个组一个任务。
+    public var jobGroups: [IPPGroup] {
+        groups.filter { $0.delimiter == IPPTag.jobAttributes }
+    }
 
     /// 在全部组里按名字找属性。
     public func attribute(_ name: String) -> IPPAttribute? {
@@ -96,6 +106,7 @@ public struct IPPResponse: Sendable {
         i += 4
 
         var groups: [IPPGroup] = []
+        var collections: [String: [[String: IPPValue]]] = [:]
         var currentDelimiter: UInt8? = nil
         var currentAttributes: [IPPAttribute] = []
         // 每个属性在累积多值时用；遇到新的具名属性就落盘。
@@ -167,20 +178,10 @@ public struct IPPResponse: Sendable {
             let raw = Array(bytes[i..<(i + valueLen)])
             i += valueLen
 
-            // 集合整段跳过：begCollection 的 value-length 是 0，
-            // 成员以 memberAttrName 形式跟在后面，简易版用不上。
+            // 集合：解析成成员列表存进 `collections`，同时整段跳过，
+            // 保证后面的普通属性仍然能读出来。
             if tag == IPPTag.begCollection {
-                while i < bytes.count {
-                    let t = bytes[i]
-                    if t == IPPTag.endCollection { i += 1; break }
-                    if t == IPPTag.endOfAttributes { break }
-                    guard i + 3 <= bytes.count else { break }
-                    let nl = Int((UInt16(bytes[i + 1]) << 8) | UInt16(bytes[i + 2]))
-                    i += 3 + nl
-                    guard i + 2 <= bytes.count else { break }
-                    let vl = Int((UInt16(bytes[i]) << 8) | UInt16(bytes[i + 1]))
-                    i += 2 + vl
-                }
+                collections[name] = Self.parseCollection(bytes, &i)
                 continue
             }
             if tag == IPPTag.endCollection { continue }
@@ -204,8 +205,68 @@ public struct IPPResponse: Sendable {
             status: IPPStatus(code: statusCode),
             requestID: reqID,
             groups: groups,
-            trailingData: trailing
+            trailingData: trailing,
+            collections: collections
         )
+    }
+
+    /// 解析一段 collection（`begCollection` 之后到 `endCollection`）。
+    ///
+    /// IPP 的 collection 没有成员分隔符，只有 `memberAttrName`（0x4A）后面跟值。
+    /// 成员边界只能靠「同一个属性名重复出现」来判定，这是 CUPS 系固件的实际行为：
+    ///
+    ///     memberAttrName "printer-supply-description"  → 第一个成员开始
+    ///     textWithoutLanguage "Black Cartridge"
+    ///     memberAttrName "printer-supply-level"
+    ///     integer 80
+    ///     memberAttrName "printer-supply-description"  → 名字重复，说明上一个成员结束
+    static func parseCollection(_ bytes: [UInt8], _ i: inout Int) -> [[String: IPPValue]] {
+        var members: [[String: IPPValue]] = []
+        var current: [String: IPPValue] = [:]
+        var memberName: String?
+
+        func flush() {
+            if !current.isEmpty { members.append(current) }
+            current = [:]
+            memberName = nil
+        }
+
+        while i < bytes.count {
+            let tag = bytes[i]
+
+            if tag == IPPTag.endCollection { i += 1; break }
+            if tag == IPPTag.endOfAttributes { break }
+
+            guard i + 3 <= bytes.count else { break }
+            let nameLen = Int((UInt16(bytes[i + 1]) << 8) | UInt16(bytes[i + 2]))
+            i += 3
+            guard i + nameLen <= bytes.count else { break }
+            i += nameLen
+
+            guard i + 2 <= bytes.count else { break }
+            let valueLen = Int((UInt16(bytes[i]) << 8) | UInt16(bytes[i + 1]))
+            i += 2
+            guard i + valueLen <= bytes.count else { break }
+            let raw = Array(bytes[i..<(i + valueLen)])
+            i += valueLen
+
+            if tag == IPPTag.begCollection {
+                // 嵌套集合（比如 media-col 里套 media-size），递归吃掉后丢弃
+                _ = parseCollection(bytes, &i)
+                continue
+            }
+
+            if tag == IPPTag.memberAttrName {
+                let attrName = String(decoding: raw, as: UTF8.self)
+                if !attrName.isEmpty, current[attrName] != nil { flush() }
+                memberName = attrName
+            } else if let key = memberName, let value = decodeValue(tag: tag, raw: raw) {
+                current[key] = value
+            }
+        }
+
+        flush()
+        return members
     }
 
     static func decodeValue(tag: UInt8, raw: [UInt8]) -> IPPValue? {
