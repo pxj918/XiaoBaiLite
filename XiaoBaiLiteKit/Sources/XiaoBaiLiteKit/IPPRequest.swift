@@ -65,7 +65,7 @@ public struct IPPRequest: Sendable {
         out.append(UInt8((op >> 8) & 0xFF))
         out.append(UInt8(op & 0xFF))
 
-        appendUInt32(&out, UInt32(bitPattern: requestID))
+        Self.appendUInt32(&out, UInt32(bitPattern: requestID))
 
         for group in groups {
             out.append(group.delimiter)

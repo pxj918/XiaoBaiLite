@@ -57,7 +57,7 @@ public enum IPPTag {
 }
 
 /// IPP 操作码。只列本工程用得到的。
-public enum IPPOperation: UInt16 {
+public enum IPPOperation: UInt16, Sendable {
     case printJob = 0x0002
     case validateJob = 0x0004
     case createJob = 0x0005
