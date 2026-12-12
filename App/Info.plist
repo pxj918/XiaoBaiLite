@@ -60,6 +60,8 @@
 		<string>_ipp._tcp</string>
 		<string>_ipps._tcp</string>
 		<string>_pdl-datastream._tcp</string>
+		<string>_uscan._tcp</string>
+		<string>_uscans._tcp</string>
 	</array>
 
 	<!-- 打印机全是明文 HTTP/IPP，ATS 必须放开 -->
