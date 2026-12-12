@@ -1,0 +1,177 @@
+# XiaoBaiLite — 简易版局域网打印
+
+一个只做一件事的 iOS 打印客户端：**发现局域网打印机，把 PDF / 图片 / 文本打出去。**
+
+没有账号、没有云、没有广告、没有收费墙。装了就能用。
+
+---
+
+## 为什么是局域网，不是云
+
+这是盘完「小白智慧打印 4.14.0」之后的技术判断。它的 `Info.plist` 自己写着：
+
+```json
+"NSBonjourServices": ["_ipp._tcp", "_ipps._tcp", "_pdl-datastream._tcp",
+                      "_uscan._tcp", "_uscans._tcp", "_scanner._tcp"]
+```
+
+六个 Bonjour 服务，全部是局域网协议。它确实也有 `EpsonCloudPrintSDK`，但
+`epsonconnect` 字符串在 214 MB 主二进制里 **0 命中**——云那套是 WebView 授权 +
+自家服务端代理，客户端拿不到也不需要 `client_id`。
+
+所以「简易版」把云整条砍掉，只留局域网。这条路零凭据、零申请，同网段立刻能出纸。
+
+---
+
+## 结构
+
+```
+XiaoBaiLite/
+├── App/                         SwiftUI 界面 + 平台胶水
+│   ├── XiaoBaiLiteApp.swift     @main，三个 tab
+│   ├── AppState.swift           全局状态、打印流程编排
+│   ├── PrinterDiscovery.swift   Bonjour 发现（NetService）
+│   ├── PrinterListView.swift    设备列表 / 手动添加
+│   ├── PrintComposerView.swift  选文件 + 参数 + 执行
+│   ├── LogView.swift            日志
+│   ├── PDFRenderer.swift        图片/文本 → PDF
+│   └── Info.plist               局域网权限 + ATS 放开
+├── XiaoBaiLiteKit/              纯协议层，Linux 上可测
+│   ├── IPPTag.swift             标签/操作码/状态码（RFC 8010/8011）
+│   ├── IPPValue.swift           值类型与属性
+│   ├── IPPRequest.swift         报文编码
+│   ├── IPPResponse.swift        报文解码（偏执式边界检查）
+│   ├── IPPClient.swift          Get-Printer-Attributes / Print-Job / Get-Job-Attributes
+│   ├── Printer.swift            设备模型与能力集
+│   ├── PrintSettings.swift      纸张/单双面/颜色/质量/份数/页码
+│   ├── RawPrintClient.swift     9100 RAW 兜底
+│   └── PrintError.swift         分环节错误
+└── .github/workflows/           GitHub Actions 出未签名 IPA
+```
+
+---
+
+## 三条协议通道
+
+| 通道 | 实现 | 用在哪 |
+|---|---|---|
+| IPP | `IPPClient.printJob` | 主路径。`POST /ipp/print`，`Content-Type: application/ipp` |
+| IPPS | 同上，`useTLS = true` | 打印机开了 631 TLS 时 |
+| RAW 9100 | `RawPrintClient.send` | 兜底。无回执，能不能出纸看打印机认不认这份字节 |
+
+Bonjour 的 TXT 记录里 `rp` 字段决定资源路径，通常是 `ipp/print`。拿错就是 404，
+所以 `PrinterDiscovery` 显式读 `rp`，读不到才退回默认值。
+
+---
+
+## IPP 报文长什么样
+
+一个 Get-Printer-Attributes 请求，逐字节：
+
+```
+01 01                    IPP/1.1
+00 0B                    operation-id = Get-Printer-Attributes
+00 00 00 01              request-id
+01                       operation-attributes-tag
+  47 00 12 "attributes-charset" 00 05 "utf-8"
+  48 00 1B "attributes-natural-language" 00 05 "zh-cn"
+  45 00 0B "printer-uri" 00 1A "ipp://192.168.110.51:631/ipp/print"
+  44 00 14 "requested-attributes" 00 0D "printer-state"
+     44 00 00 00 0F "media-supported"      ← 多值：name-length 写 0
+03                       end-of-attributes-tag
+```
+
+Print-Job 就是在 `03` 之后直接拼文档字节，一次 POST 完成建单+传文件+下发。
+
+---
+
+## 为什么图片要先转 PDF
+
+打印机的 `document-format-supported` 里 `application/pdf` 几乎必有，
+`image/jpeg` 不一定，`image/png` 基本没有。
+
+与其赌对方支持什么，不如在客户端用 `UIGraphicsPDFRenderer` 把图片按目标纸张
+排成一页 PDF，只发一种格式。`PDFRenderer` 支持三种缩放：
+
+- **适合页面** — 等比缩放塞进页面，居中
+- **填满页面** — 等比放大铺满，超出裁掉
+- **实际大小** — 按 72dpi 原尺寸，超出裁掉
+
+纯文本走另一条：等宽字体、按可用宽度逐字折行、超页自动 `beginPage()`。
+
+---
+
+## 编译
+
+### 路线 A：GitHub Actions（Windows 上也能出 IPA）
+
+推到 GitHub，Actions 自动跑两个 job：
+
+1. `test-kit` — ubuntu 上 `swift test`，验证 IPP 编解码
+2. `build-ipa` — `macos-latest` 上 `xcodegen` + `xcodebuild` 全关签名，打成未签名 IPA
+
+产物在 run 页面的 Artifacts 里，`XiaoBaiLite-unsigned-ipa`。
+
+### 路线 B：Mac 本地
+
+```bash
+brew install xcodegen
+cd XiaoBaiLite
+xcodegen generate
+xcodebuild -project XiaoBaiLite.xcodeproj -scheme XiaoBaiLite \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" ONLY_ACTIVE_ARCH=NO build
+
+rm -rf Payload && mkdir -p Payload
+cp -R build/Build/Products/Release-iphoneos/XiaoBaiLite.app Payload/
+zip -qry XiaoBaiLite-unsigned.ipa Payload
+```
+
+### 装
+
+TrollStore / 巨魔 直接装未签名 IPA。
+
+---
+
+## 用法
+
+1. iPhone 连上和打印机同一个 WiFi
+2. 打开 App，首次会弹「允许访问本地网络」——**必须允许**，拒绝后 mDNS 和到内网 IP 的连接都会被系统掐掉
+3. 等设备列表出来，或者点右上角 `+` 手动填 IP
+4. 左滑设备可以「查询」能力，看它自报的型号、状态、纸张
+5. 去「打印」页选文件、调参数、开始打印
+6. 卡住就看「日志」页，每一步都有记录
+
+---
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 只支持 IPP/RAW | 不支持厂商私有协议（Epson Connect、HP ePrint 等） |
+| 没有扫描 | `_uscan._tcp` 没实现，只做打印 |
+| 没有任务队列 | 一次一个文件，不排队 |
+| 图片转 PDF 是位图 | 不保留矢量，高倍放大可能糊 |
+| RAW 9100 无回执 | 发出去就不管了，是否出纸无法确认 |
+| 不支持认证 | 需要用户名密码的打印机连不上 |
+
+---
+
+## 单测覆盖
+
+`IPPCodecTests` 12 个用例，全部在 Linux 上跑：
+
+- 报文头必须是 `01 01` + 正确操作码 + 大端 request-id
+- charset 属性的 tag / name-length / value-length 布局
+- 多值属性的第二个值 name-length 必须为 0
+- Print-Job 文档字节紧跟在 `end-of-attributes` 之后
+- 解码打印机属性、多值属性、job 响应、错误状态
+- `textWithLanguage` 嵌套结构
+- 截断报文抛 `truncated` 而不是崩
+- collection 整段跳过且后续属性仍可读
+- `ippURI` / `httpURL` 拼接（含 TLS、含无前导斜杠）
+- 默认参数只发 `media`；全参数发六个属性
+- 纸张集合过滤与 A4 兜底
+- 单双面 rawValue 与 IPP 关键字一致

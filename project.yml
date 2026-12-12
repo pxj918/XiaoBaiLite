@@ -1,0 +1,46 @@
+name: XiaoBaiLite
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+packages:
+  XiaoBaiLiteKit:
+    path: XiaoBaiLiteKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  XiaoBaiLite:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+    dependencies:
+      - package: XiaoBaiLiteKit
+        product: XiaoBaiLiteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.XiaoBaiLite
+        PRODUCT_NAME: XiaoBaiLite
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+
+schemes:
+  XiaoBaiLite:
+    build:
+      targets:
+        XiaoBaiLite: all
+    run:
+      config: Debug
