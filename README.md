@@ -161,7 +161,7 @@ TrollStore / 巨魔 直接装未签名 IPA。
 
 ## 单测覆盖
 
-`IPPCodecTests` 12 个用例，全部在 Linux 上跑：
+`IPPCodecTests` 18 个用例，全部在 Linux 上跑（`swift test`，Swift 6.4.3 / ubuntu-24.04）：
 
 - 报文头必须是 `01 01` + 正确操作码 + 大端 request-id
 - charset 属性的 tag / name-length / value-length 布局
@@ -175,3 +175,28 @@ TrollStore / 巨魔 直接装未签名 IPA。
 - 默认参数只发 `media`；全参数发六个属性
 - 纸张集合过滤与 A4 兜底
 - 单双面 rawValue 与 IPP 关键字一致
+
+---
+
+## 构建记录
+
+仓库：<https://github.com/pxj918/XiaoBaiLite>
+
+最近一次成功的 CI（`e0394ac`）：
+
+| 环节 | 结果 |
+|---|---|
+| `test-kit`（ubuntu-latest） | `Executed 18 tests, with 0 failures (0 unexpected) in 0.108 seconds` |
+| `build-ipa`（macos-latest，Xcode 26.6 / iPhoneOS26.5.sdk） | `** BUILD SUCCEEDED **` |
+| 产物 | `XiaoBaiLite-unsigned.ipa`，309,435 B（302 KB） |
+| Bundle 校验 | `com.example.XiaoBaiLite`，`NSBonjourServices` 三项都在 |
+
+IPA 里只有四个条目，没有多余框架：
+
+```
+Payload/XiaoBaiLite.app/XiaoBaiLite     1,202,264 B
+Payload/XiaoBaiLite.app/Info.plist          1,629 B
+Payload/XiaoBaiLite.app/PkgInfo                 8 B
+```
+
+未签名，TrollStore / 巨魔 直接装。
