@@ -161,7 +161,7 @@ TrollStore / 巨魔 直接装未签名 IPA。
 
 ## 单测覆盖
 
-`IPPCodecTests` 18 个用例，全部在 Linux 上跑（`swift test`，Swift 6.4.3 / ubuntu-24.04）：
+`IPPCodecTests` 18 个 + `FeatureTests` 12 个，共 30 个用例，全部在 Linux 上跑（`swift test`，Swift 6.4.3 / ubuntu-24.04）：
 
 - 报文头必须是 `01 01` + 正确操作码 + 大端 request-id
 - charset 属性的 tag / name-length / value-length 布局
@@ -200,3 +200,53 @@ Payload/XiaoBaiLite.app/PkgInfo                 8 B
 ```
 
 未签名，TrollStore / 巨魔 直接装。
+
+---
+
+## v2 功能矩阵
+
+v1 只有「选文件 → 打出去」。v2 按小白的实际功能补齐了本地能做的部分。
+
+| 能力 | 实现 | 依赖 |
+|---|---|---|
+| 打印机发现 | `_ipp._tcp` / `_ipps._tcp` / `_pdl-datastream._tcp` | Bonjour |
+| 打印 | IPP `Print-Job` / `Validate-Job` / `Get-Job-Attributes` | RFC 8010/8011 |
+| 兜底打印 | RAW 9100 直灌字节 | TCP |
+| 批量打印 | `PrintQueue` actor 串行下发，失败不中断 | 本地 |
+| 打印机队列 | `Get-Jobs` 列表 + `Cancel-Job` 取消 | IPP |
+| 耗材余量 | 解析 `printer-supply` collection | IPP |
+| 扫描 | eSCL：`ScannerCapabilities` → `ScanJobs` → `NextDocument` | eSCL/AirScan |
+| 扫描仪发现 | `_uscan._tcp` / `_uscans._tcp` | Bonjour |
+| 打印历史 | `JobHistoryStore`，300 条上限，可重打 | 本地 |
+| 照片宫格 | 一张图排 1/2/4/6/9 份，带裁切虚线 | CoreGraphics |
+| 证件照 | 一寸/小二寸/二寸/护照/签证/驾照，自动居中裁切排满 | CoreGraphics |
+| 纸张模板 | 横线/方格 5·10mm/田字格/五线谱/待办/错题 | CoreGraphics |
+| 外部文件 | 「拷贝到小白 Lite」直接进队列 | `CFBundleDocumentTypes` |
+| 扫描后处理 | 存相册 / 分享 / 直接打印（自动转 PDF） | Photos |
+
+### 关键实现点
+
+**耗材**：IPP 的 `printer-supply` 是 collection，RFC 8010 里没有成员分隔符，
+成员边界只能靠「同一个 `memberAttrName` 重复出现」判定。CUPS 系固件就是这个行为，
+`IPPResponse.parseCollection` 按这条规则切分，同时保证集合后面的普通属性还能读。
+
+**扫描**：`ScanJobs` 的响应体是空的，作业地址只在 `Location` 头里。拿不到就只能失败，
+自己拼 URL 各家都不一样。扫完要 `DELETE` 掉作业，否则打印机会一直挂着一个 ScanJob。
+
+**批量打印**：`PrintQueue` 是 actor，`drain` 逐个 await。单个失败返回 `.failed` 继续下一个
+——打十张照片，第三张坏了不该把后面七张扔掉。
+
+**证件照裁切**：等比放大后居中裁切（`max` 缩放 + `clip`），不是拉伸。
+所以原图不必是标准比例，脸大致在中间就行。
+
+**排版全在客户端**：打印机的 `media` 只认整张纸，它不会帮你把 8 张一寸照摆到 6 寸相纸上。
+排版必须在发出去之前就画成 PDF。
+
+### 故意没做的
+
+- **云打印 / 远程打印**：小白的「远程打印」是服务端下发到家里的手机、手机当桥本地打。
+  这需要一个后端 + 设备长连接，不是客户端能自己完成的。
+- **账号体系 / 模板商店**：同理，要服务端。
+- **OCR、试卷还原、错题本自动切题**：要模型，离线版做不动。
+
+这三块缺的是服务端和模型，不是客户端能力。剩下能本地做的，v2 都做了。
