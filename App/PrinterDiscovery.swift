@@ -1,4 +1,5 @@
 import Foundation
+import XiaoBaiLiteKit
 
 /// Bonjour 打印机发现。
 ///
