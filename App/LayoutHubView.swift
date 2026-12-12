@@ -56,7 +56,6 @@ struct LayoutHubView: View {
 struct PhotoGridView: View {
     @EnvironmentObject private var app: AppState
     @State private var image: UIImage?
-    @State private var pick: PickRequest?
     @State private var columns = 2
     @State private var rows = 3
     @State private var cutLines = true
@@ -86,7 +85,14 @@ struct PhotoGridView: View {
         Form {
             Section {
                 Button {
-                    pick = .photo
+                    PickerLauncher.presentPhoto(selectionLimit: 1) { images in
+                        guard let first = images.first else {
+                            app.appendLog(.warn, "这张图没取到，换个格式再试")
+                            return
+                        }
+                        image = first
+                        app.appendLog(.info, "已选图 \(Int(first.size.width))×\(Int(first.size.height))")
+                    }
                 } label: {
                     HStack {
                         Image(systemName: "photo.on.rectangle")
@@ -99,7 +105,10 @@ struct PhotoGridView: View {
                 }
 
                 Button {
-                    pick = .document
+                    PickerLauncher.presentDocument(contentTypes: [.image], allowsMultiple: false) { urls in
+                        guard let url = urls.first else { return }
+                        loadImage(at: url)
+                    }
                 } label: {
                     HStack {
                         Image(systemName: "folder")
@@ -162,24 +171,6 @@ struct PhotoGridView: View {
         }
         .navigationTitle("照片排版")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $pick) { kind in
-            switch kind {
-            case .photo:
-                PhotoPicker(selectionLimit: 1) { images in
-                    guard let first = images.first else {
-                        app.appendLog(.warn, "这张图没取到，换个格式再试")
-                        return
-                    }
-                    image = first
-                    app.appendLog(.info, "已选图 \(Int(first.size.width))×\(Int(first.size.height))")
-                }
-            case .document:
-                DocumentPicker(contentTypes: [.image], allowsMultiple: false) { urls in
-                    guard let url = urls.first else { return }
-                    loadImage(at: url)
-                }
-            }
-        }
     }
 
     private func loadImage(at url: URL) {
@@ -222,7 +213,6 @@ struct PhotoGridView: View {
 struct IDPhotoView: View {
     @EnvironmentObject private var app: AppState
     @State private var image: UIImage?
-    @State private var pick: PickRequest?
     @State private var spec: IDPhotoSpec = .oneInch
     @State private var cutLines = true
     @State private var working = false
@@ -231,7 +221,14 @@ struct IDPhotoView: View {
         Form {
             Section {
                 Button {
-                    pick = .photo
+                    PickerLauncher.presentPhoto(selectionLimit: 1) { images in
+                        guard let first = images.first else {
+                            app.appendLog(.warn, "这张图没取到，换个格式再试")
+                            return
+                        }
+                        image = first
+                        app.appendLog(.info, "已选图 \(Int(first.size.width))×\(Int(first.size.height))")
+                    }
                 } label: {
                     HStack {
                         Image(systemName: "person.crop.rectangle")
@@ -244,7 +241,10 @@ struct IDPhotoView: View {
                 }
 
                 Button {
-                    pick = .document
+                    PickerLauncher.presentDocument(contentTypes: [.image], allowsMultiple: false) { urls in
+                        guard let url = urls.first else { return }
+                        loadImage(at: url)
+                    }
                 } label: {
                     HStack {
                         Image(systemName: "folder")
@@ -308,24 +308,6 @@ struct IDPhotoView: View {
         }
         .navigationTitle("证件照")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $pick) { kind in
-            switch kind {
-            case .photo:
-                PhotoPicker(selectionLimit: 1) { images in
-                    guard let first = images.first else {
-                        app.appendLog(.warn, "这张图没取到，换个格式再试")
-                        return
-                    }
-                    image = first
-                    app.appendLog(.info, "已选图 \(Int(first.size.width))×\(Int(first.size.height))")
-                }
-            case .document:
-                DocumentPicker(contentTypes: [.image], allowsMultiple: false) { urls in
-                    guard let url = urls.first else { return }
-                    loadImage(at: url)
-                }
-            }
-        }
     }
 
     private var capacityText: String {

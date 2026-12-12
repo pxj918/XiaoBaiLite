@@ -5,7 +5,6 @@ import XiaoBaiLiteKit
 
 struct PrintComposerView: View {
     @EnvironmentObject private var app: AppState
-    @State private var pick: PickRequest?
     @State private var pageRange = ""
 
     var body: some View {
@@ -20,25 +19,6 @@ struct PrintComposerView: View {
             }
             .navigationTitle("打印")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $pick) { kind in
-                switch kind {
-                case .document:
-                    DocumentPicker(
-                        contentTypes: [.pdf, .image, .plainText],
-                        allowsMultiple: true
-                    ) { urls in
-                        app.importFiles(urls)
-                    } onCancel: {
-                        app.appendLog(.info, "取消选文件")
-                    }
-                case .photo:
-                    PhotoPicker(selectionLimit: 9) { images in
-                        app.addPendingImages(images)
-                    } onCancel: {
-                        app.appendLog(.info, "取消选图")
-                    }
-                }
-            }
         }
         .navigationViewStyle(.stack)
     }
@@ -142,7 +122,11 @@ struct PrintComposerView: View {
     private var fileSection: some View {
         Section {
             Button {
-                pick = .photo
+                PickerLauncher.presentPhoto(selectionLimit: 9) { images in
+                    app.addPendingImages(images)
+                } onCancel: {
+                    app.appendLog(.info, "取消选图")
+                }
             } label: {
                 HStack {
                     Image(systemName: "photo.on.rectangle.angled")
@@ -155,7 +139,14 @@ struct PrintComposerView: View {
             }
 
             Button {
-                pick = .document
+                PickerLauncher.presentDocument(
+                    contentTypes: [.pdf, .image, .plainText],
+                    allowsMultiple: true
+                ) { urls in
+                    app.importFiles(urls)
+                } onCancel: {
+                    app.appendLog(.info, "取消选文件")
+                }
             } label: {
                 HStack {
                     Image(systemName: "doc.badge.plus")
