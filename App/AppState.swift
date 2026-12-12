@@ -18,6 +18,14 @@ struct LogEntry: Identifiable, Hashable {
     let text: String
 }
 
+/// 打印机队列里的一个任务（来自 Get-Jobs），给界面用。
+struct RemoteJob: Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let state: Int
+    let stateText: String
+}
+
 @MainActor
 final class AppState: ObservableObject {
 
@@ -33,17 +41,28 @@ final class AppState: ObservableObject {
     @Published var useRawChannel = false
     @Published private(set) var lastJobSummary: String?
 
+    /// 待打印的文件，支持多个排队。
+    @Published var pendingFiles: [URL] = []
+    /// 打印历史，最多留 300 条。
+    @Published private(set) var history = JobHistoryStore()
+    /// 打印机队列（Get-Jobs 的结果）。
+    @Published private(set) var remoteJobs: [RemoteJob] = []
+    @Published private(set) var isLoadingJobs = false
+
     let discovery = PrinterDiscovery()
     private let client = IPPClient()
     private let rawClient = RawPrintClient()
+    private let queue = PrintQueue()
     private var cancellables = Set<AnyCancellable>()
 
     private static let savedKey = "xiaobai.lite.saved.printers"
     private static let settingsKey = "xiaobai.lite.settings"
+    private static let historyKey = "xiaobai.lite.history"
+    private static let logLimit = 400
 
     init() {
         load()
-        appendLog(.info, "XiaoBaiLite 启动，已载入 \(saved.count) 台手动添加的设备")
+        appendLog(.info, "XiaoBaiLite 启动，\(saved.count) 台手动设备，\(history.records.count) 条历史")
         observeDiscovery()
     }
 
@@ -112,8 +131,6 @@ final class AppState: ObservableObject {
         appendLog(.info, "停止搜索")
     }
 
-    /// 兼容用：主动拉一次发现结果。正常路径由 `observeDiscovery` 自动同步，
-    /// 只有在下拉刷新这类场景才需要手动调。
     func syncDiscovered() {
         if discovered != discovery.discovered {
             discovered = discovery.discovered
@@ -180,7 +197,14 @@ final class AppState: ObservableObject {
             let caps = try await client.fetchCapabilities(for: printer)
             apply(capabilities: caps, to: printer)
             appendLog(.ok, "\(printer.name)：\(caps.makeAndModel ?? "未知型号")，状态 \(caps.stateText)，"
-                + "支持 \(caps.mediaSupported.count) 种纸张、\(caps.documentFormats.count) 种格式")
+                + "\(caps.mediaSupported.count) 种纸张、\(caps.documentFormats.count) 种格式")
+            if !caps.supplies.isEmpty {
+                let text = caps.supplies.map { "\($0.name) \($0.levelText)" }.joined(separator: "，")
+                appendLog(.info, "耗材：\(text)")
+            }
+            for supply in caps.supplies where supply.isLow {
+                appendLog(.warn, "\(supply.name) 只剩 \(supply.levelText)")
+            }
             if !caps.acceptJobs {
                 appendLog(.warn, "打印机当前不接受新任务")
             }
@@ -201,7 +225,7 @@ final class AppState: ObservableObject {
         if let index = discovered.firstIndex(where: { $0.id == printer.id }) {
             discovered[index].capabilities = capabilities
         }
-        // 顺手把纸张对齐到打印机自报的集合
+        // 顺手把参数对齐到打印机自报的集合
         let supported = PaperSize.supported(from: capabilities.mediaSupported)
         if !supported.contains(settings.paper), let first = supported.first {
             settings.paper = first
@@ -217,29 +241,75 @@ final class AppState: ObservableObject {
         persist()
     }
 
-    // MARK: - 打印
+    // MARK: - 打印机队列
 
-    func printFile(at url: URL) async {
+    func refreshRemoteJobs() async {
         guard let printer = selectedPrinter else {
             appendLog(.error, "还没选打印机")
             return
         }
+        isLoadingJobs = true
+        defer { isLoadingJobs = false }
 
-        let needsScope = url.startAccessingSecurityScopedResource()
-        defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
-
-        busyText = "读取 \(url.lastPathComponent)…"
-        defer { busyText = nil }
-
-        let document: (data: Data, mime: String)
         do {
-            document = try prepareDocument(at: url)
+            let jobs = try await client.getJobs(on: printer)
+            remoteJobs = jobs.compactMap { job in
+                guard let id = job.jobID else { return nil }
+                return RemoteJob(
+                    id: id,
+                    name: job.jobName ?? "任务 #\(id)",
+                    state: job.jobState ?? 0,
+                    stateText: Self.jobStateText(job.jobState ?? 0)
+                )
+            }
+            appendLog(.info, "队列里 \(remoteJobs.count) 个任务")
         } catch {
-            appendLog(.error, "准备文档失败：\(describe(error))")
+            appendLog(.error, "读队列失败：\(describe(error))")
+        }
+    }
+
+    func cancelRemoteJob(_ job: RemoteJob) async {
+        guard let printer = selectedPrinter else { return }
+        do {
+            _ = try await client.cancelJob(jobID: job.id, on: printer)
+            appendLog(.ok, "已取消 #\(job.id)")
+            await refreshRemoteJobs()
+        } catch {
+            appendLog(.error, "取消失败：\(describe(error))")
+        }
+    }
+
+    // MARK: - 待打文件
+
+    func addPendingFile(_ url: URL) {
+        guard !pendingFiles.contains(url) else { return }
+        pendingFiles.append(url)
+        appendLog(.info, "加入队列：\(url.lastPathComponent)")
+    }
+
+    func removePendingFile(_ url: URL) {
+        pendingFiles.removeAll { $0 == url }
+    }
+
+    func clearPendingFiles() {
+        pendingFiles.removeAll()
+    }
+
+    // MARK: - 打印
+
+    /// 打印队列里的全部文件。
+    func printPendingFiles() async {
+        guard let printer = selectedPrinter else {
+            appendLog(.error, "还没选打印机")
+            return
+        }
+        guard !pendingFiles.isEmpty else {
+            appendLog(.warn, "队列是空的")
             return
         }
 
-        appendLog(.info, "文档 \(url.lastPathComponent)，\(byteText(document.data.count))，类型 \(document.mime)")
+        let files = pendingFiles
+        pendingFiles.removeAll()
 
         // 没查过能力就先查一次，否则不知道对方认不认 PDF
         var target = printer
@@ -252,73 +322,212 @@ final class AppState: ObservableObject {
             }
         }
 
-        if useRawChannel {
-            await printViaRaw(document: document, to: target, fileName: url.lastPathComponent)
-        } else {
-            await printViaIPP(document: document, to: target, fileName: url.lastPathComponent)
+        // 1) 准备文档 + 预写历史
+        var items: [PrintQueue.Item] = []
+        var recordIDs: [UUID] = []
+
+        for url in files {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            do {
+                let document = try prepareDocument(at: url)
+                let item = PrintQueue.Item(
+                    name: url.lastPathComponent,
+                    data: document.data,
+                    mimeType: document.mime,
+                    settings: settings,
+                    sourcePath: url.path
+                )
+                items.append(item)
+
+                let channel: PrintJobRecord.Channel = useRawChannel ? .raw : .ipp
+                let id = history.insert(PrintJobRecord(
+                    printerName: target.name,
+                    printerHost: target.displayTarget,
+                    fileName: url.lastPathComponent,
+                    filePath: url.path,
+                    byteCount: document.data.count,
+                    mimeType: document.mime,
+                    channel: channel,
+                    outcome: .queued,
+                    message: "等待下发"
+                ))
+                recordIDs.append(id)
+            } catch {
+                appendLog(.error, "\(url.lastPathComponent) 准备失败：\(describe(error))")
+            }
         }
+
+        guard !items.isEmpty else {
+            appendLog(.error, "队列里没有一个文件能读出来")
+            persist()
+            return
+        }
+
+        persist()
+
+        // 2) 串行下发
+        busyText = "打印 \(items.count) 个文件…"
+        defer { busyText = nil }
+
+        await queue.enqueue(contentsOf: items)
+
+        let clientRef = client
+        let rawRef = rawClient
+        let useRaw = useRawChannel
+        let printerSnapshot = target
+
+        let results = await queue.drain { item in
+            if useRaw {
+                do {
+                    let written = try await rawRef.send(item.data, to: printerSnapshot.host)
+                    return .ok("RAW 已发送 \(written) 字节")
+                } catch {
+                    return .failed(AppState.describe(error))
+                }
+            }
+            do {
+                let result = try await clientRef.printJob(
+                    data: item.data,
+                    mimeType: item.mimeType,
+                    settings: item.settings,
+                    jobName: item.name,
+                    on: printerSnapshot
+                )
+                let summary = [
+                    result.jobID.map { "任务 #\($0)" },
+                    result.jobStateText
+                ].compactMap { $0 }.joined(separator: " · ")
+                return .ok(summary)
+            } catch {
+                return .failed(AppState.describe(error))
+            }
+        }
+
+        // 3) 回填历史
+        var okCount = 0
+        for (offset, entry) in results.enumerated() {
+            guard offset < recordIDs.count else { break }
+            let ok = entry.result.isOK
+            if ok { okCount += 1 }
+            history.update(id: recordIDs[offset]) { record in
+                record.outcome = ok ? .sent : .failed
+                record.message = entry.result.text
+            }
+            appendLog(ok ? .ok : .error, "\(entry.name)：\(entry.result.text)")
+        }
+
+        lastJobSummary = "\(okCount)/\(results.count) 成功"
+        appendLog(okCount == results.count ? .ok : .warn,
+                  "批量完成：\(okCount)/\(results.count) 成功")
+
+        if okCount < results.count && !useRawChannel {
+            appendLog(.info, "失败的可以到「设置」里打开 9100 直打再试")
+        }
+
+        persist()
     }
 
-    private func printViaIPP(
-        document: (data: Data, mime: String),
-        to printer: Printer,
-        fileName: String
-    ) async {
-        busyText = "提交到 \(printer.name)…"
+    /// 直接打一段已经在内存里的文档（排版中心、扫描结果都走这里）。
+    func printGenerated(data: Data, mimeType: String, name: String) async {
+        guard let printer = selectedPrinter else {
+            appendLog(.error, "还没选打印机")
+            return
+        }
+
+        var target = printer
+        if target.capabilities == nil {
+            do {
+                target.capabilities = try await client.fetchCapabilities(for: target)
+                apply(capabilities: target.capabilities!, to: target)
+            } catch {
+                appendLog(.warn, "能力查询失败，按默认参数直接打：\(describe(error))")
+            }
+        }
+
+        let channel: PrintJobRecord.Channel = useRawChannel ? .raw : .ipp
+        let recordID = history.insert(PrintJobRecord(
+            printerName: target.name,
+            printerHost: target.displayTarget,
+            fileName: name,
+            byteCount: data.count,
+            mimeType: mimeType,
+            channel: channel,
+            outcome: .queued,
+            message: "等待下发"
+        ))
+
+        busyText = "提交 \(name)…"
         defer { busyText = nil }
+
+        if useRawChannel {
+            do {
+                let written = try await rawClient.send(data, to: target.host)
+                history.update(id: recordID) { record in
+                    record.outcome = .sent
+                    record.message = "RAW 已发送 \(written) 字节"
+                }
+                lastJobSummary = "RAW 已发送 \(byteText(written))"
+                appendLog(.ok, "RAW 9100 已发送 \(byteText(written)) 到 \(target.host):9100")
+                appendLog(.warn, "RAW 通道没有回执，是否出纸取决于打印机认不认 \(mimeType)")
+            } catch {
+                history.update(id: recordID) { record in
+                    record.outcome = .failed
+                    record.message = describe(error)
+                }
+                appendLog(.error, "RAW 发送失败：\(describe(error))")
+            }
+            persist()
+            return
+        }
 
         do {
             let result = try await client.printJob(
-                data: document.data,
-                mimeType: document.mime,
+                data: data,
+                mimeType: mimeType,
                 settings: settings,
-                jobName: fileName,
-                on: printer
+                jobName: name,
+                on: target
             )
             let summary = [
                 result.jobID.map { "任务 #\($0)" },
-                result.jobURI,
                 result.jobStateText
             ].compactMap { $0 }.joined(separator: " · ")
 
+            history.update(id: recordID) { record in
+                record.outcome = .sent
+                record.jobID = result.jobID
+                record.message = summary
+            }
             lastJobSummary = summary
-            appendLog(.ok, "已下发：\(summary)")
+            appendLog(.ok, "已下发 \(name)：\(summary)")
 
-            // 有单号就查一次状态，让用户看到它真的进了队列
             if let jobID = result.jobID {
                 try? await Task.sleep(nanoseconds: 800_000_000)
-                if let status = try? await client.jobStatus(jobID: jobID, on: printer) {
+                if let status = try? await client.jobStatus(jobID: jobID, on: target) {
                     let state = status.int("job-state") ?? -1
                     appendLog(.info, "任务 #\(jobID) 当前状态：\(Self.jobStateText(state))")
+                    if state == 9 {
+                        history.update(id: recordID) { $0.outcome = .completed }
+                    }
                 }
             }
         } catch {
+            history.update(id: recordID) { record in
+                record.outcome = .failed
+                record.message = describe(error)
+            }
             appendLog(.error, "IPP 打印失败：\(describe(error))")
-            appendLog(.info, "如果这台机器不支持 IPP，可以在打印页打开「改用 9100 直打」再试一次")
         }
-    }
 
-    private func printViaRaw(
-        document: (data: Data, mime: String),
-        to printer: Printer,
-        fileName: String
-    ) async {
-        busyText = "RAW 9100 发送到 \(printer.host)…"
-        defer { busyText = nil }
-
-        do {
-            let written = try await rawClient.send(document.data, to: printer.host)
-            lastJobSummary = "RAW 已发送 \(byteText(written))"
-            appendLog(.ok, "RAW 9100 已发送 \(byteText(written)) 到 \(printer.host):9100")
-            appendLog(.warn, "RAW 通道没有回执，是否出纸取决于打印机是否认识 \(document.mime) 这份字节")
-        } catch {
-            appendLog(.error, "RAW 发送失败：\(describe(error))")
-        }
+        persist()
     }
 
     // MARK: - 文档准备
 
-    private func prepareDocument(at url: URL) throws -> (data: Data, mime: String) {
+    /// 把任意文件变成「可以发给打印机的字节 + MIME」。
+    func prepareDocument(at url: URL) throws -> (data: Data, mime: String) {
         let ext = url.pathExtension.lowercased()
 
         if ext == "pdf" {
@@ -356,6 +565,28 @@ final class AppState: ObservableObject {
         return (data, "application/octet-stream")
     }
 
+    // MARK: - 历史
+
+    func clearHistory() {
+        history.clear()
+        persist()
+        appendLog(.info, "历史已清空")
+    }
+
+    func removeHistory(_ record: PrintJobRecord) {
+        history.remove(id: record.id)
+        persist()
+    }
+
+    /// 历史里重打一条：文件还在就直接排进队列。
+    func reprint(_ record: PrintJobRecord) {
+        guard let path = record.filePath, FileManager.default.fileExists(atPath: path) else {
+            appendLog(.warn, "「\(record.fileName)」原文件已经不在了，重新选一次吧")
+            return
+        }
+        addPendingFile(URL(fileURLWithPath: path))
+    }
+
     // MARK: - 持久化
 
     private func persist() {
@@ -365,6 +596,9 @@ final class AppState: ObservableObject {
         }
         if let data = try? encoder.encode(settings) {
             UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        }
+        if let data = try? history.encoded() {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
         }
     }
 
@@ -378,14 +612,18 @@ final class AppState: ObservableObject {
            let value = try? decoder.decode(PrintSettings.self, from: data) {
             settings = value
         }
+        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+           let value = try? JobHistoryStore.decoded(from: data) {
+            history = value
+        }
     }
 
     // MARK: - 日志
 
     func appendLog(_ level: LogEntry.Level, _ text: String) {
         log.append(LogEntry(level: level, text: text))
-        if log.count > 400 {
-            log.removeFirst(log.count - 400)
+        if log.count > Self.logLimit {
+            log.removeFirst(log.count - Self.logLimit)
         }
     }
 
@@ -397,6 +635,10 @@ final class AppState: ObservableObject {
     // MARK: - 文本工具
 
     private func describe(_ error: Error) -> String {
+        Self.describe(error)
+    }
+
+    nonisolated static func describe(_ error: Error) -> String {
         if let e = error as? PrintError { return e.description }
         return error.localizedDescription
     }

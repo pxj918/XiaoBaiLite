@@ -1,19 +1,18 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import XiaoBaiLiteKit
 
 struct PrintComposerView: View {
-    @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var app: AppState
     @State private var showImporter = false
-    @State private var pickedName: String?
-    @State private var pickedSize: Int64 = 0
-    @State private var pickedURL: URL?
     @State private var pageRange = ""
 
     var body: some View {
         NavigationView {
             Form {
                 printerSection
+                layoutEntrySection
                 fileSection
                 paperSection
                 qualitySection
@@ -24,7 +23,7 @@ struct PrintComposerView: View {
             .fileImporter(
                 isPresented: $showImporter,
                 allowedContentTypes: [.pdf, .image, .plainText],
-                allowsMultipleSelection: false
+                allowsMultipleSelection: true
             ) { result in
                 handleImport(result)
             }
@@ -36,16 +35,16 @@ struct PrintComposerView: View {
 
     private var printerSection: some View {
         Section {
-            if state.allPrinters.isEmpty {
+            if app.allPrinters.isEmpty {
                 Text("先在「打印机」页选一台设备")
                     .foregroundColor(.secondary)
             } else {
                 Menu {
-                    ForEach(state.allPrinters) { printer in
+                    ForEach(app.allPrinters) { printer in
                         Button {
-                            state.selectedPrinterID = printer.id
+                            app.selectedPrinterID = printer.id
                         } label: {
-                            if state.selectedPrinterID == printer.id {
+                            if app.selectedPrinterID == printer.id {
                                 Label(printer.name, systemImage: "checkmark")
                             } else {
                                 Text(printer.name)
@@ -56,12 +55,12 @@ struct PrintComposerView: View {
                     HStack {
                         Text("目标设备")
                         Spacer()
-                        Text(state.selectedPrinter?.name ?? "未选择")
+                        Text(app.selectedPrinter?.name ?? "未选择")
                             .foregroundColor(.secondary)
                     }
                 }
 
-                if let printer = state.selectedPrinter {
+                if let printer = app.selectedPrinter {
                     HStack {
                         Text("地址")
                             .foregroundColor(.secondary)
@@ -71,7 +70,7 @@ struct PrintComposerView: View {
                     }
 
                     Button {
-                        Task { await state.refreshCapabilities(for: printer) }
+                        Task { await app.refreshCapabilities(for: printer) }
                     } label: {
                         HStack {
                             Text("查询能力")
@@ -85,10 +84,44 @@ struct PrintComposerView: View {
                             }
                         }
                     }
+
+                    if let caps = printer.capabilities, !caps.supplies.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(caps.supplies) { supply in
+                                HStack {
+                                    Text(supply.name)
+                                        .font(.caption)
+                                    Spacer()
+                                    Text(supply.levelText)
+                                        .font(.caption)
+                                        .foregroundColor(supply.isLow ? .red : .secondary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } header: {
             Text("设备")
+        }
+    }
+
+    // MARK: - 排版入口
+
+    private var layoutEntrySection: some View {
+        Section {
+            NavigationLink(destination: LayoutHubView()) {
+                HStack(spacing: 10) {
+                    Image(systemName: "square.grid.2x2")
+                        .foregroundColor(.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("排版中心")
+                        Text("照片宫格 / 证件照 / 横线方格田字格")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
         }
     }
 
@@ -101,7 +134,7 @@ struct PrintComposerView: View {
             } label: {
                 HStack {
                     Image(systemName: "doc.badge.plus")
-                    Text("选择文件")
+                    Text("添加文件")
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption)
@@ -109,20 +142,18 @@ struct PrintComposerView: View {
                 }
             }
 
-            if let pickedName {
+            ForEach(app.pendingFiles, id: \.self) { url in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(pickedName)
+                        Text(url.lastPathComponent)
                             .lineLimit(1)
-                        Text(ByteCountFormatter.string(fromByteCount: pickedSize, countStyle: .file))
+                        Text(sizeText(url))
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                     Spacer()
                     Button {
-                        self.pickedURL = nil
-                        self.pickedName = nil
-                        self.pickedSize = 0
+                        app.removePendingFile(url)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundColor(.secondary)
@@ -130,50 +161,67 @@ struct PrintComposerView: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            if !app.pendingFiles.isEmpty {
+                Button("清空队列", role: .destructive) {
+                    app.clearPendingFiles()
+                }
+            }
         } header: {
-            Text("内容")
+            HStack {
+                Text("内容")
+                Spacer()
+                Text("\(app.pendingFiles.count) 个文件")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         } footer: {
-            Text("支持 PDF、图片、纯文本。图片和文本会在本地排成 PDF 再发，因为打印机的 document-format-supported 里 PDF 几乎必有，image/png 基本没有。")
+            Text("可以一次选多个文件，客户端会按顺序一个个下发——打印机同一时刻只吃一个任务。图片和文本会先在本地排成 PDF。")
         }
+    }
+
+    private func sizeText(_ url: URL) -> String {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
     }
 
     // MARK: - 纸张
 
     private var paperSection: some View {
         Section {
-            Picker("纸张", selection: $state.settings.paper) {
+            Picker("纸张", selection: $app.settings.paper) {
                 ForEach(availablePapers) { paper in
                     Text(paper.displayName).tag(paper)
                 }
             }
 
-            Picker("单双面", selection: $state.settings.duplex) {
+            Picker("单双面", selection: $app.settings.duplex) {
                 ForEach(availableDuplex) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
 
-            Picker("缩放", selection: $state.settings.scale) {
+            Picker("缩放", selection: $app.settings.scale) {
                 ForEach(ScaleMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
 
-            Toggle("横向", isOn: $state.settings.landscape)
+            Toggle("横向", isOn: $app.settings.landscape)
         } header: {
             Text("版式")
         }
     }
 
     private var availablePapers: [PaperSize] {
-        guard let caps = state.selectedPrinter?.capabilities, !caps.mediaSupported.isEmpty else {
+        guard let caps = app.selectedPrinter?.capabilities, !caps.mediaSupported.isEmpty else {
             return PaperSize.allCases
         }
         return PaperSize.supported(from: caps.mediaSupported)
     }
 
     private var availableDuplex: [DuplexMode] {
-        guard let caps = state.selectedPrinter?.capabilities, !caps.sidesSupported.isEmpty else {
+        guard let caps = app.selectedPrinter?.capabilities, !caps.sidesSupported.isEmpty else {
             return DuplexMode.allCases
         }
         let set = Set(caps.sidesSupported)
@@ -185,23 +233,23 @@ struct PrintComposerView: View {
 
     private var qualitySection: some View {
         Section {
-            Picker("颜色", selection: $state.settings.color) {
+            Picker("颜色", selection: $app.settings.color) {
                 ForEach(ColorMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
 
-            Picker("质量", selection: $state.settings.quality) {
+            Picker("质量", selection: $app.settings.quality) {
                 ForEach(PrintQuality.allCases) { q in
                     Text(q.displayName).tag(q)
                 }
             }
 
-            Stepper(value: $state.settings.copies, in: 1...99) {
+            Stepper(value: $app.settings.copies, in: 1...99) {
                 HStack {
                     Text("份数")
                     Spacer()
-                    Text("\(state.settings.copies)")
+                    Text("\(app.settings.copies)")
                         .foregroundColor(.secondary)
                 }
             }
@@ -212,7 +260,7 @@ struct PrintComposerView: View {
                 .disableAutocorrection(true)
                 .onChange(of: pageRange) { value in
                     let trimmed = value.trimmingCharacters(in: .whitespaces)
-                    state.settings.pageRange = trimmed.isEmpty ? nil : trimmed
+                    app.settings.pageRange = trimmed.isEmpty ? nil : trimmed
                 }
         } header: {
             Text("输出")
@@ -226,23 +274,22 @@ struct PrintComposerView: View {
     private var actionSection: some View {
         Section {
             Button {
-                guard let url = pickedURL else { return }
-                Task { await state.printFile(at: url) }
+                Task { await app.printPendingFiles() }
             } label: {
                 HStack {
                     Spacer()
-                    if state.busyText != nil {
+                    if app.busyText != nil {
                         ProgressView()
                             .padding(.trailing, 6)
                     }
-                    Text(state.busyText == nil ? "开始打印" : "处理中…")
+                    Text(app.busyText == nil ? "开始打印" : "处理中…")
                         .fontWeight(.semibold)
                     Spacer()
                 }
             }
-            .disabled(pickedURL == nil || state.selectedPrinter == nil || state.busyText != nil)
+            .disabled(app.pendingFiles.isEmpty || app.selectedPrinter == nil || app.busyText != nil)
 
-            if let summary = state.lastJobSummary {
+            if let summary = app.lastJobSummary {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("上一次")
                         .font(.caption)
@@ -259,14 +306,12 @@ struct PrintComposerView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
-            pickedURL = url
-            pickedName = url.lastPathComponent
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            pickedSize = Int64(size)
-            state.appendLog(.info, "已选文件 \(url.lastPathComponent)")
+            guard !urls.isEmpty else { return }
+            for url in urls {
+                app.addPendingFile(url)
+            }
         case .failure(let error):
-            state.appendLog(.error, "选文件失败：\(error.localizedDescription)")
+            app.appendLog(.error, "选文件失败：\(error.localizedDescription)")
         }
     }
 }

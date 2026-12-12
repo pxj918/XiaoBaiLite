@@ -4,11 +4,18 @@ import XiaoBaiLiteKit
 @main
 struct XiaoBaiLiteApp: App {
     @StateObject private var state = AppState()
+    @StateObject private var scanner = ScannerState()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(state)
+                .environmentObject(scanner)
+                .onOpenURL { url in
+                    // 从别的 App「拷贝到小白 Lite」进来的文件，直接排进打印队列
+                    guard url.isFileURL else { return }
+                    state.addPendingFile(url)
+                }
         }
     }
 }
@@ -27,9 +34,17 @@ struct RootView: View {
                 .tabItem { Label("打印", systemImage: "doc.text") }
                 .tag(1)
 
-            LogView()
-                .tabItem { Label("日志", systemImage: "list.bullet.rectangle") }
+            ScanView()
+                .tabItem { Label("扫描", systemImage: "scanner") }
                 .tag(2)
+
+            HistoryView()
+                .tabItem { Label("记录", systemImage: "clock.arrow.circlepath") }
+                .tag(3)
+
+            SettingsView()
+                .tabItem { Label("设置", systemImage: "gearshape") }
+                .tag(4)
         }
         .overlay(alignment: .top) {
             if let busy = state.busyText {
